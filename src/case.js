@@ -166,20 +166,22 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 				return await reply(
 					`👑 *Owner bebas limit chat.*\n\n` +
 						`• Kuota harian user lain: *${defaultLimit()} chat/hari*\n` +
-						`• Reset otomatis: *00.00 WIB*\n\n` +
+						`• Reset otomatis: *00.00 WIB* (hanya kuota harian, bonus tidak ikut reset)\n\n` +
 						`Kelola limit:\n` +
-						`• *${prefix}setlimit <nomor> <jumlah>* (tambah: *+10*)\n` +
+						`• *${prefix}setlimit <nomor> <jumlah>* — set kuota harian user itu\n` +
+						`• *${prefix}setlimit <nomor> +<jumlah>* — tambah BONUS (persisten, tidak reset)\n` +
 						`• *${prefix}listuser*`
 				);
 			}
 
 			const info = getLimitInfo(limitUserId);
 			await reply(
-				`🎟️ *LIMIT CHAT HARIAN*\n━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
+				`🎟️ *LIMIT CHAT*\n━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
 					`• 👤 *Nomor:* ${info.userId || "-"}\n` +
-					`• ✅ *Sisa limit:* ${info.remaining}/${info.limit}\n` +
-					`• 💬 *Terpakai hari ini:* ${info.used}\n\n` +
-					`⏰ _Reset otomatis setiap pukul 00.00 WIB._\n` +
+					`• ✅ *Sisa total:* ${info.remaining}/${info.limit}\n` +
+					`• 📅 *Harian:* ${info.dailyRemaining}/${info.dailyLimit} (terpakai hari ini: ${info.used})\n` +
+					`• 🎁 *Bonus:* ${info.bonusRemaining} (tidak ikut reset)\n\n` +
+					`⏰ _Kuota harian reset otomatis setiap pukul 00.00 WIB. Bonus tetap ada sampai habis dipakai._\n` +
 					`➕ _Limit habis? Chat owner untuk minta tambahan._`
 			);
 			break;
@@ -607,9 +609,9 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 			if (parts.length < 2) {
 				return await reply(
 					`⚠️ *Format salah!*\n\n` +
-						`• *${prefix}setlimit <nomor> <jumlah>* — set sisa limit hari ini\n` +
-						`• *${prefix}setlimit <nomor> +<jumlah>* — tambah dari sisa saat ini\n\n` +
-						`Contoh:\n• *${prefix}setlimit 6281234567890 25*\n• *${prefix}setlimit 6281234567890 +10*`
+						`• *${prefix}setlimit <nomor> <jumlah>* — set kuota HARIAN user itu (mis. 25)\n` +
+						`• *${prefix}setlimit <nomor> +<jumlah>* — tambah BONUS, persisten & tidak ikut reset 00.00 WIB\n\n` +
+						`Contoh:\n• *${prefix}setlimit 6281234567890 25*\n• *${prefix}setlimit 6281234567890 +100*`
 				);
 			}
 
@@ -631,12 +633,15 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 				return await reply("❌ Gagal menyimpan limit. Coba lagi.");
 			}
 
-			const modeLabel = isAdd ? `➕ *Ditambahkan:* ${amount}` : `✏️ *Diset ke:* ${amount}`;
+			const modeLabel = isAdd
+				? `➕ *Bonus ditambah:* ${amount} (persisten, tidak ikut reset)`
+				: `✏️ *Kuota harian diset ke:* ${amount}`;
 			await reply(
 				`✅ *Limit diperbarui*\n━━━━━━━━━━━━━━━━━━━━━━━\n\n` +
 					`• 👤 *Nomor:* ${result.userId}\n` +
-					`• 🎟️ *Sisa limit hari ini:* ${result.remaining}/${result.limit}\n` +
-					`• 💬 *Terpakai:* ${result.used}\n` +
+					`• 🎟️ *Sisa total:* ${result.remaining}/${result.limit}\n` +
+					`• 📅 *Harian:* ${result.dailyRemaining}/${result.dailyLimit} (terpakai hari ini: ${result.used})\n` +
+					`• 🎁 *Bonus:* ${result.bonusRemaining}\n` +
 					`• ${modeLabel}`
 			);
 
@@ -645,8 +650,9 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 				await sock.sendMessage(`${target}@s.whatsapp.net`, {
 					text:
 						`🎉 *Limit chat kamu ditambah owner!*\n\n` +
-						`• 🎟️ *Sisa limit:* ${result.remaining}/${result.limit}\n` +
-						`• ⏰ *Reset otomatis:* 00.00 WIB\n\n` +
+						`• 🎟️ *Sisa total:* ${result.remaining}/${result.limit}\n` +
+						`• 📅 *Harian:* ${result.dailyRemaining}/${result.dailyLimit}\n` +
+						`• 🎁 *Bonus:* ${result.bonusRemaining} (tidak ikut reset 00.00 WIB)\n\n` +
 						`Cek kapan saja dengan *${prefix}limit*.`,
 				});
 				await reply(`📨 Notifikasi limit terkirim ke *+${target}*.`);
@@ -665,9 +671,9 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 			const users = listUserLimits();
 			if (users.length === 0) {
 				return await reply(
-					`ℹ️ Belum ada user yang tercatat hari ini.\n\n` +
-						`Kuota default: *${defaultLimit()} chat/hari* (reset 00.00 WIB).\n` +
-						`Tambah limit: *${prefix}setlimit <nomor> <jumlah>*`
+					`ℹ️ Belum ada user yang tercatat.\n\n` +
+						`Kuota default: *${defaultLimit()} chat/hari* (reset 00.00 WIB, bonus tidak ikut reset).\n` +
+						`Tambah bonus: *${prefix}setlimit <nomor> +<jumlah>*`
 				);
 			}
 
@@ -675,12 +681,13 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 			const lines = shown.map((u, idx) => {
 				const status = u.remaining <= 0 ? "⛔ habis" : `✅ ${u.remaining}/${u.limit}`;
 				const name = u.name ? ` ${u.name}` : "";
-				return `${idx + 1}. *${u.userId}*${name} — ${status} (terpakai ${u.used})`;
+				const bonus = u.bonusRemaining > 0 ? ` 🎁${u.bonusRemaining}` : "";
+				return `${idx + 1}. *${u.userId}*${name} — ${status} (harian ${u.dailyRemaining}/${u.dailyLimit}${bonus}, terpakai ${u.used})`;
 			});
 
 			let body =
-				`👥 *DAFTAR LIMIT USER HARI INI*\n━━━━━━━━━━━━━━━━━━━━━━━\n` +
-				`📅 Reset otomatis 00.00 WIB\n\n` +
+				`👥 *DAFTAR LIMIT USER*\n━━━━━━━━━━━━━━━━━━━━━━━\n` +
+				`📅 Harian reset 00.00 WIB, bonus (🎁) tidak ikut reset\n\n` +
 				`${lines.join("\n")}`;
 
 			if (users.length > shown.length) {
@@ -690,7 +697,7 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 			const habis = users.filter((u) => u.remaining <= 0).length;
 			body += `\n\n━━━━━━━━━━━━━━━━━━━━━━━\n`;
 			body += `📊 *Total:* ${users.length} user | ⛔ habis: ${habis}\n`;
-			body += `➕ Tambah: *${prefix}setlimit <nomor> <jumlah>*`;
+			body += `➕ Bonus: *${prefix}setlimit <nomor> +<jumlah>*`;
 
 			await reply(body);
 			break;
