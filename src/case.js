@@ -520,7 +520,6 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 					);
 				}
 
-				const trimmed = audioSeconds > audioLimit;
 				const sent = await sendSoundSticker(sock, from, m, {
 					stickerBuffer,
 					audioBuffer,
@@ -528,21 +527,10 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 					isAnimated: visualKind === "video",
 				});
 				await react("✅");
-				if (sent.mode === "native") {
-					await reply(
-						`🔊 *STIKER AUDIO TERKIRIM (NATIVE)*\n\n` +
-							`• Stiker: ${visualKind === "image" ? "gambar" : "video"} → WebP 512x512\n` +
-							`• Audio: ${sent.audioSeconds ?? "?"} detik${trimmed ? ` (dipotong dari ${audioSeconds} detik, batas ${audioLimit} detik)` : ""}\n\n` +
-							`Ini satu stiker bersuara asli (Baileys v7.2.4, field \`sound\`). Cek di HP: stikernya harus ada ikon speaker, ketuk untuk memutar suara.`
-					);
-				} else {
-					await reply(
-						`🔊 *STIKER AUDIO TERKIRIM (FALLBACK)*\n\n` +
-							`• Stiker: ${visualKind === "image" ? "gambar" : "video"} → WebP 512x512\n` +
-							`• Audio: ${sent.audioSeconds ?? "?"} detik${trimmed ? ` (dipotong dari ${audioSeconds} detik, batas ${audioLimit} detik)` : ""}\n\n` +
-							`⚠️ _Kirim native gagal, bot mengirim stiker + klip audio sebagai pasangan._ Cek log bot untuk alasannya.`
-					);
-				}
+				// Sengaja tanpa balasan teks "stiker audio terkirim": yang
+				// dikirim ke chat cukup stikernya saja. Mode native/fallback
+				// hanya dicatat di log panel.
+				console.log(`[saudio] terkirim (${sent.mode}) — ${visualKind}, audio ${sent.audioSeconds ?? "?"} detik`);
 			} catch (err) {
 				console.error("Error saat membuat stiker audio:", err);
 				await react("❌");

@@ -509,7 +509,6 @@ async function handleMessage(sock, m) {
 									? await videoToWebp(saudioSession.visualBuffer, config.sticker.maxVideoDurationSeconds)
 									: await imageToWebp(saudioSession.visualBuffer);
 							const stickerBuffer = await addExif(webpBuffer, config.sticker.packName, config.sticker.packAuthor);
-							const trimmed = audioSeconds > maxStaticAudio;
 							const sent = await sendSoundSticker(sock, from, m, {
 								stickerBuffer,
 								audioBuffer,
@@ -517,20 +516,11 @@ async function handleMessage(sock, m) {
 								isAnimated: visualKind === "video",
 							});
 							clearSaudioSession(saudioKey);
-							if (sent.mode === "native") {
-								return await reply(
-									`🔊 *STIKER AUDIO TERKIRIM (NATIVE)*\n\n` +
-										`• Stiker: ${visualKind === "video" ? "video" : "gambar"} → WebP 512x512\n` +
-										`• Audio: ${sent.audioSeconds ?? "?"} detik (audio custom kamu)${trimmed ? ` (dipotong dari ${audioSeconds} detik, batas ${maxStaticAudio} detik)` : ""}\n\n` +
-										`Ini satu stiker bersuara asli (Baileys v7.2.4, field \`sound\`). Cek di HP: stikernya harus ada ikon speaker, ketuk untuk memutar suara.`
-								);
-							}
-							return await reply(
-								`🔊 *STIKER AUDIO TERKIRIM (FALLBACK)*\n\n` +
-									`• Stiker: ${visualKind === "video" ? "video" : "gambar"} → WebP 512x512\n` +
-									`• Audio: ${sent.audioSeconds ?? "?"} detik (audio custom kamu)${trimmed ? ` (dipotong dari ${audioSeconds} detik, batas ${maxStaticAudio} detik)` : ""}\n\n` +
-									`⚠️ _Kirim native gagal, bot mengirim stiker + klip audio sebagai pasangan._ Cek log bot untuk alasannya.`
-							);
+							// Sengaja tanpa balasan teks "stiker audio terkirim":
+							// yang dikirim ke chat cukup stikernya saja. Mode
+							// native/fallback hanya dicatat di log panel.
+							console.log(`[saudio custom] terkirim (${sent.mode}) — ${visualKind}, audio ${sent.audioSeconds ?? "?"} detik`);
+							return;
 						} catch (err) {
 							console.error("[saudio custom] Error saat merakit stiker audio:", err);
 							return await reply(
