@@ -20,7 +20,20 @@ module.exports = {
     packName: 'AmbatuBOT',
     packAuthor: 'callmejeki🥀',
     maxVideoDurationSeconds: 9, // Maksimal durasi video/gif untuk stiker bergerak (detik)
-    maxSizeBytes: 1024 * 1024 // 1 MB batas wajar stiker WhatsApp
+    maxSizeBytes: 1024 * 1024, // 1 MB batas wajar stiker WhatsApp
+    // Stiker audio (sound sticker) — batas resmi upstream Baileys v7.2.4:
+    // sound harus Ogg Opus atau MP4/M4A, maks. 1 MB dan 30 detik (Baileys
+    // menolak file lain sebelum upload). Stiker dari gambar boleh membawa
+    // audio sampai 30 detik; stiker bergerak dari video membawa audio asli
+    // video sampai durasi video itu sendiri (maks. 9 detik, ikut
+    // maxVideoDurationSeconds). Audio dipotong otomatis kalau melebihi batas.
+    maxAudioDurationSeconds: 30,
+    maxVideoAudioSeconds: 9,
+    maxSoundBytes: 1000000, // 1 MB, sama dengan batas upstream Baileys
+    // Alur .saudio custom (kirim gambar dulu, lalu kirim audio): sesi
+    // menunggu di memori selama ini, lalu hangus. Restart bot juga
+    // menghapus sesi yang belum selesai.
+    saudioCustomTimeoutMs: 120000 // 2 menit
   },
 
   // Konfigurasi Otomatisasi Pesan & Auto-Responder

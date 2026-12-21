@@ -2,7 +2,20 @@ const { getContentType, jidNormalizedUser } = require("@whiskeysockets/baileys")
 const config = require("../../config");
 const { checkAutoReply } = require("./autoReplyHandler");
 const { generateReply } = require("../utils/aiClient");
-const { downloadMediaBuffer, webpToImage } = require("../utils/mediaHelper");
+const {
+	downloadMediaBuffer,
+	webpToImage,
+	imageToWebp,
+	videoToWebp,
+	addExif,
+	extractAudioOpus,
+	sendSoundSticker,
+} = require("../utils/mediaHelper");
+const {
+	getSaudioSession,
+	setSaudioSessionVisual,
+	clearSaudioSession,
+} = require("../utils/saudioSession");
 const { getLimitInfo, consumeLimit } = require("../utils/limitHelper");
 const { touchUser, appendChatMessage, getChatHistory, upsertGroup } = require("../utils/db");
 const handleCase = require("../case");
@@ -355,7 +368,7 @@ async function handleMessage(sock, m) {
 			// Command dianggap "dibaca" bot, termasuk perintah yang mengirim media tanpa teks
 			await markAsRead();
 			// Command fitur berat (stiker & media) memotong limit harian; info command tetap gratis
-			const HEAVY_COMMANDS = new Set(["s", "sticker", "stiker", "smeme", "stickermeme", "stikermeme", "brat", "bratstiker", "bratsticker", "bratvid", "bratvideo", "bratgif", "toimg", "iqc", "iphonequote", "iphonechat"]);
+			const HEAVY_COMMANDS = new Set(["s", "sticker", "stiker", "saudio", "stickeraudio", "audiosticker", "stikeraudio", "smeme", "stickermeme", "stikermeme", "brat", "bratstiker", "bratsticker", "bratvid", "bratvideo", "bratgif", "toimg", "iqc", "iphonequote", "iphonechat"]);
 			if (limitEnabled && !isOwner && HEAVY_COMMANDS.has(command)) {
 				const cmdLimitInfo = getLimitInfo(limitUserId);
 				if (cmdLimitInfo.remaining <= 0) {
@@ -388,6 +401,145 @@ async function handleMessage(sock, m) {
 				limitUserId,
 			});
 			return;
+		}
+
+		// =========================================================================
+		// 1.4. SESI .saudio custom (KIRIM GAMBAR/VIDEO DULU, LALU AUDIO)
+		// =========================================================================
+		// Langkah non-command dari alur `.saudio custom` (dimulai di case.js):
+		// gambar/video polos yang masuk saat sesi menunggu visual disimpan,
+		// lalu audio/voice note polos yang masuk saat sesi menunggu audio
+		// langsung dirakit jadi sound sticker. Suara yang dipasang SELALU
+		// audio custom kiriman user — audio yang ada di dalam video DIABAIKAN
+		// (videoToWebp memang membuang trek audio dengan flag -an), jadi
+		// video bisu pun bisa jadi stiker bersuara. Sesi dipegang per chat +
+		// pengirim (`${from}|${limitUserId}`), hangus 2 menit, dan dihapus
+		// begitu stiker terkirim / dibatalkan. Pesan lain (teks dsb.)
+		// dibiarkan jatuh ke AI/auto-reply seperti biasa.
+		if (!isCommand) {
+			const saudioKey = `${from}|${limitUserId}`;
+			const saudioSession = getSaudioSession(saudioKey);
+			if (saudioSession) {
+				const isVisualStep = messageType === "imageMessage" || messageType === "videoMessage";
+				const visualKindStep = messageType === "videoMessage" ? "video" : "image";
+				const isAudioStep =
+					messageType === "audioMessage" ||
+					(messageType === "documentMessage" &&
+						String(msg.documentMessage?.mimetype || "").startsWith("audio/"));
+
+				if (saudioSession.stage === "awaiting-visual") {
+					if (isVisualStep) {
+						if (visualKindStep === "video" && (msg.videoMessage?.seconds || 0) > config.sticker.maxVideoDurationSeconds) {
+							return await reply(
+								`⚠️ Durasi video terlalu panjang! Maksimal adalah *${config.sticker.maxVideoDurationSeconds} detik*.`
+							);
+						}
+						try {
+							await markAsRead();
+							const rawVisual = await downloadMediaBuffer(
+								visualKindStep === "video" ? msg.videoMessage : msg.imageMessage,
+								visualKindStep
+							);
+							setSaudioSessionVisual(saudioKey, rawVisual, visualKindStep);
+							const maxStaticAudio = config.sticker?.maxAudioDurationSeconds || 30;
+							await reply(
+								`${visualKindStep === "video" ? "🎬 *Video diterima!*" : "🖼️ *Gambar diterima!*"}\n\nSekarang kirim *audio / voice note* (maks. ${maxStaticAudio} detik) — tanpa caption/command, langsung kirim saja.\n\nBot akan memasang audio custom itu ke stikernya (bukan audio yang ada di video).\n\nBatalkan dengan *${prefix}saudio cancel*.`
+							);
+						} catch (err) {
+							console.error("[saudio custom] Gagal mengunduh visual:", err.message);
+							await reply(`❌ Gagal mengunduh ${visualKindStep === "video" ? "video" : "gambar"}: ${err.message}`);
+						}
+						return;
+					}
+					if (isAudioStep) {
+						await reply(
+							`⚠️ Kirim *gambar atau video* dulu, baru audionya.\n\nBatalkan dengan *${prefix}saudio cancel*.`
+						);
+						return;
+					}
+				} else if (saudioSession.stage === "awaiting-audio") {
+					if (isVisualStep) {
+						if (visualKindStep === "video" && (msg.videoMessage?.seconds || 0) > config.sticker.maxVideoDurationSeconds) {
+							return await reply(
+								`⚠️ Durasi video terlalu panjang! Maksimal adalah *${config.sticker.maxVideoDurationSeconds} detik*.`
+							);
+						}
+						try {
+							await markAsRead();
+							const rawVisual = await downloadMediaBuffer(
+								visualKindStep === "video" ? msg.videoMessage : msg.imageMessage,
+								visualKindStep
+							);
+							setSaudioSessionVisual(saudioKey, rawVisual, visualKindStep);
+							await reply(
+								`${visualKindStep === "video" ? "🎬 *Video diganti!*" : "🖼️ *Gambar diganti!*"} Sekarang kirim *audio / voice note* (maks. ${config.sticker?.maxAudioDurationSeconds || 30} detik).`
+							);
+						} catch (err) {
+							console.error("[saudio custom] Gagal mengganti visual:", err.message);
+							await reply(`❌ Gagal mengunduh ${visualKindStep === "video" ? "video" : "gambar"}: ${err.message}`);
+						}
+						return;
+					}
+					if (isAudioStep) {
+						await markAsRead();
+						const maxStaticAudio = config.sticker?.maxAudioDurationSeconds || 30;
+						const audioMsg = messageType === "audioMessage" ? msg.audioMessage : msg.documentMessage;
+						const audioSeconds = audioMsg?.seconds || 0;
+						try {
+							if (!saudioSession.visualBuffer?.length) {
+								clearSaudioSession(saudioKey);
+								return await reply(
+									`⚠️ Visual sesi ini hilang. Mulai lagi dengan *${prefix}saudio custom*.`
+								);
+							}
+							const visualKind = saudioSession.visualKind === "video" ? "video" : "image";
+							const extFromMime = (mime = "") => {
+								const mimeBase = String(mime).split(";")[0].trim().toLowerCase();
+								if (mimeBase === "audio/mpeg") return "mp3";
+								if (mimeBase === "audio/ogg" || mimeBase === "audio/opus") return "ogg";
+								if (mimeBase === "audio/mp4" || mimeBase === "audio/m4a" || mimeBase === "audio/x-m4a") return "m4a";
+								if (mimeBase === "audio/wav" || mimeBase === "audio/x-wav") return "wav";
+								return "mp4";
+							};
+							const rawAudio = await downloadMediaBuffer(audioMsg, "audio");
+							// Audio custom user — audio di dalam video sengaja tidak dipakai.
+							const audioBuffer = await extractAudioOpus(rawAudio, maxStaticAudio, extFromMime(audioMsg?.mimetype));
+							const webpBuffer =
+								visualKind === "video"
+									? await videoToWebp(saudioSession.visualBuffer, config.sticker.maxVideoDurationSeconds)
+									: await imageToWebp(saudioSession.visualBuffer);
+							const stickerBuffer = await addExif(webpBuffer, config.sticker.packName, config.sticker.packAuthor);
+							const trimmed = audioSeconds > maxStaticAudio;
+							const sent = await sendSoundSticker(sock, from, m, {
+								stickerBuffer,
+								audioBuffer,
+								audioSeconds: Math.min(audioSeconds || maxStaticAudio, maxStaticAudio),
+								isAnimated: visualKind === "video",
+							});
+							clearSaudioSession(saudioKey);
+							if (sent.mode === "native") {
+								return await reply(
+									`🔊 *STIKER AUDIO TERKIRIM (NATIVE)*\n\n` +
+										`• Stiker: ${visualKind === "video" ? "video" : "gambar"} → WebP 512x512\n` +
+										`• Audio: ${sent.audioSeconds ?? "?"} detik (audio custom kamu)${trimmed ? ` (dipotong dari ${audioSeconds} detik, batas ${maxStaticAudio} detik)` : ""}\n\n` +
+										`Ini satu stiker bersuara asli (Baileys v7.2.4, field \`sound\`). Cek di HP: stikernya harus ada ikon speaker, ketuk untuk memutar suara.`
+								);
+							}
+							return await reply(
+								`🔊 *STIKER AUDIO TERKIRIM (FALLBACK)*\n\n` +
+									`• Stiker: ${visualKind === "video" ? "video" : "gambar"} → WebP 512x512\n` +
+									`• Audio: ${sent.audioSeconds ?? "?"} detik (audio custom kamu)${trimmed ? ` (dipotong dari ${audioSeconds} detik, batas ${maxStaticAudio} detik)` : ""}\n\n` +
+									`⚠️ _Kirim native gagal, bot mengirim stiker + klip audio sebagai pasangan._ Cek log bot untuk alasannya.`
+							);
+						} catch (err) {
+							console.error("[saudio custom] Error saat merakit stiker audio:", err);
+							return await reply(
+								`❌ Gagal membuat stiker audio: ${err.message}\n\nKirim ulang audionya, atau batalkan dengan *${prefix}saudio cancel*.`
+							);
+						}
+					}
+				}
+			}
 		}
 
 		// =========================================================================
