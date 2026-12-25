@@ -103,16 +103,17 @@ const color = {
 const groupNameCache = new Map();
 
 /**
- * Pesan yang dikirim saat kuota chat harian user habis.
- * @param {{used: number, limit: number}} info
+ * Pesan yang dikirim saat kuota chat user habis (harian + bonus).
+ * @param {{used: number, limit: number, remaining: number, bonusRemaining: number}} info
  */
 function buildLimitNotice(info) {
 	const ownerNumber = (config.ownerNumbers || [])[0] || "";
 	const ownerName = config.ownerName || "owner";
 	const waLink = ownerNumber ? `wa.me/${ownerNumber}` : "";
+	const bonusLine = info.bonusRemaining > 0 ? `\n• 🎁 *Bonus tersisa:* ${info.bonusRemaining}` : "";
 	return (
-		`⚠️ *Limit chat harian kamu habis* (${info.used}/${info.limit} terpakai).\n\n` +
-		`Limit akan direset otomatis setiap pukul *00.00 WIB*.\n` +
+		`⚠️ *Limit chat kamu habis* (sisa total: ${info.remaining ?? 0}/${info.limit}, terpakai hari ini: ${info.used}).${bonusLine}\n\n` +
+		`Kuota harian akan direset otomatis setiap pukul *00.00 WIB* (bonus tidak ikut reset).\n` +
 		`Mau nambah limit sekarang? Chat ${ownerName}${waLink ? `: ${waLink}` : ""} biar limitnya ditambahin.`
 	);
 }

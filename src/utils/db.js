@@ -36,7 +36,11 @@ CREATE TABLE IF NOT EXISTS users (
 	reset_date TEXT NOT NULL,
 	msg_count INTEGER NOT NULL DEFAULT 0,
 	first_seen INTEGER NOT NULL,
-	last_seen INTEGER NOT NULL
+	last_seen INTEGER NOT NULL,
+	-- Bonus limit (persisten): TIDAK ikut reset harian 00.00 WIB.
+	-- Hanya berkurang saat dipakai, setelah kuota harian habis.
+	-- remaining/used/daily_limit di atas HANYA untuk kuota harian.
+	bonus_remaining INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -91,27 +95,44 @@ function normalizeUserId(input) {
 // User & limit harian
 // ---------------------------------------------------------------------------
 
+// Migrasi DB lama (panel): tambah kolom bonus_remaining bila belum ada.
+// DB lama tidak punya kolom ini, jadi CREATE TABLE di atas tidak cukup.
+// Bonus lama yang sudah terlanjur hilang di reset sebelumnya tidak bisa
+// dipulihkan dari sini — owner perlu menambahkannya lagi sekali dengan
+// `.setlimit <nomor> +<jumlah>` setelah deploy, setelah itu bonus akan
+// persisten.
+try {
+	const cols = db.prepare("PRAGMA table_info(users)").all();
+	if (!cols.some((c) => c.name === "bonus_remaining")) {
+		db.exec("ALTER TABLE users ADD COLUMN bonus_remaining INTEGER NOT NULL DEFAULT 0");
+		console.log("[DB] Migrasi: kolom bonus_remaining ditambahkan ke tabel users");
+	}
+} catch (err) {
+	console.warn("[DB] Migrasi bonus_remaining gagal:", err.message);
+}
+
 const stmtGetUser = db.prepare("SELECT * FROM users WHERE jid = ?");
 const stmtUpsertLimit = db.prepare(`
-	INSERT INTO users (jid, name, remaining, daily_limit, used, reset_date, msg_count, first_seen, last_seen)
-	VALUES (?, NULL, ?, ?, ?, ?, 0, ?, ?)
+	INSERT INTO users (jid, name, remaining, daily_limit, used, reset_date, msg_count, first_seen, last_seen, bonus_remaining)
+	VALUES (?, NULL, ?, ?, ?, ?, 0, ?, ?, ?)
 	ON CONFLICT(jid) DO UPDATE SET
 		remaining = excluded.remaining,
 		daily_limit = excluded.daily_limit,
 		used = excluded.used,
 		reset_date = excluded.reset_date,
-		last_seen = excluded.last_seen
+		last_seen = excluded.last_seen,
+		bonus_remaining = excluded.bonus_remaining
 `);
 const stmtTouchUser = db.prepare(`
-	INSERT INTO users (jid, name, remaining, daily_limit, used, reset_date, msg_count, first_seen, last_seen)
-	VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?)
+	INSERT INTO users (jid, name, remaining, daily_limit, used, reset_date, msg_count, first_seen, last_seen, bonus_remaining)
+	VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, 0)
 	ON CONFLICT(jid) DO UPDATE SET
 		name = COALESCE(excluded.name, users.name),
 		msg_count = users.msg_count + 1,
 		last_seen = excluded.last_seen
 `);
 const stmtListLimits = db.prepare(
-		"SELECT jid, name, remaining, daily_limit, used FROM users WHERE reset_date = ? ORDER BY remaining DESC, jid ASC"
+	"SELECT jid, name, remaining, daily_limit, used, reset_date, bonus_remaining FROM users ORDER BY (remaining + COALESCE(bonus_remaining, 0)) DESC, jid ASC"
 );
 const stmtCountUsers = db.prepare("SELECT COUNT(*) AS n FROM users");
 
@@ -145,8 +166,13 @@ function getLimitRow(userId) {
 	}
 }
 
-/** Menyimpan kuota limit user (nama & jumlah pesan dipertahankan). */
-function saveLimit(userId, { remaining, limit, used, resetDate }) {
+/**
+ * Menyimpan kuota limit user (nama & jumlah pesan dipertahankan).
+ * `remaining`/`limit`/`used` di sini HANYA kuota harian.
+ * `bonusRemaining` tidak disentuh bila tidak diberikan — jadi reset harian
+ * yang memanggil saveLimit tanpa bonus tidak akan menghapus bonus.
+ */
+function saveLimit(userId, { remaining, limit, used, resetDate, bonusRemaining }) {
 	const key = normalizeUserId(userId);
 	if (!key) return null;
 	const now = Date.now();
@@ -154,25 +180,42 @@ function saveLimit(userId, { remaining, limit, used, resetDate }) {
 	const safeLimit = Math.max(0, Math.floor(Number(limit) || 0));
 	const safeUsed = Math.max(0, Math.floor(Number(used) || 0));
 	const safeDate = resetDate || wibDateKey();
+	const safeBonus =
+		bonusRemaining === undefined || bonusRemaining === null
+			? Math.max(0, Number(getLimitRow(key)?.bonus_remaining) || 0)
+			: Math.max(0, Math.floor(Number(bonusRemaining) || 0));
 	try {
-		stmtUpsertLimit.run(key, safeRemaining, safeLimit, safeUsed, safeDate, now, now);
+		stmtUpsertLimit.run(key, safeRemaining, safeLimit, safeUsed, safeDate, now, now, safeBonus);
 		bumpStat("limit_updates");
 	} catch (err) {
 		console.warn("[DB] Gagal menyimpan limit user:", err.message);
 		return null;
 	}
-	return { userId: key, remaining: safeRemaining, limit: safeLimit, used: safeUsed, resetDate: safeDate };
+	return {
+		userId: key,
+		remaining: safeRemaining,
+		limit: safeLimit,
+		used: safeUsed,
+		resetDate: safeDate,
+		bonusRemaining: safeBonus,
+	};
 }
 
-/** Semua user yang tercatat pada tanggal tertentu (default hari ini, WIB). */
-function listLimitRows(dateKey = wibDateKey()) {
+/**
+ * Semua user yang pernah tercatat (bukan cuma yang chat hari ini).
+ * Dulu query ini pakai `WHERE reset_date = hari ini`, jadi user yang
+ * tidak chat hari itu hilang dari `.listuser` — padahal datanya masih ada.
+ */
+function listLimitRows() {
 	try {
-		return stmtListLimits.all(dateKey).map((row) => ({
+		return stmtListLimits.all().map((row) => ({
 			userId: row.jid,
 			name: row.name || null,
 			remaining: Math.max(0, Number(row.remaining) || 0),
 			limit: Math.max(0, Number(row.daily_limit) || 0),
 			used: Math.max(0, Number(row.used) || 0),
+			resetDate: row.reset_date || null,
+			bonusRemaining: Math.max(0, Number(row.bonus_remaining) || 0),
 		}));
 	} catch (err) {
 		console.warn("[DB] Gagal membaca daftar limit:", err.message);
