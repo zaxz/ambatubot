@@ -9,7 +9,16 @@ const {
 	createMemeSticker,
 	createBratSticker,
 	createBratVideoSticker,
+	extractAudioOpus,
+	sendSoundSticker,
 } = require("./utils/mediaHelper");
+const {
+	getSaudioSession,
+	startSaudioCustomSession,
+	setSaudioSessionVisual,
+	clearSaudioSession,
+	timeoutSeconds,
+} = require("./utils/saudioSession");
 const { getJadwalKuliah, formatDosenInfo, searchDosenSchedules } = require("./utils/jadwalHelper");
 const { getPjMatkul } = require("./utils/pjHelper");
 const { createIqcImage } = require("./utils/iqcHelper");
@@ -111,6 +120,10 @@ async function handleCase(context) {
 ┃   _Bikin stiker teks brat putih (teks besar, emoji berwarna, blur)._
 ┃ • *${prefix}bratvid* <teks>
 ┃   _Bikin stiker teks brat bergerak kata demi kata._
+┃ • *${prefix}saudio*
+┃   _Bikin stiker bersuara: video bersuara, atau gambar + audio._
+┃ • *${prefix}saudio custom*
+┃   _Kirim gambar/video dulu, lalu kirim audio/voice note — bot gabungin jadi stiker bersuara._
 ┃ • *${prefix}toimg*
 ┃   _Ubah stiker jadi gambar kembali._
 ┃ • *${prefix}iqc* <teks> / balas gambar
@@ -293,6 +306,237 @@ _Kirim gambar dengan caption *${prefix}s* atau *${prefix}smeme Teks*!_`;
 				console.error("Error saat membuat stiker:", err);
 				await react("❌");
 				await reply(`❌ Gagal membuat stiker: ${err.message}`);
+			}
+			break;
+		}
+
+		// =========================================================================
+		// STIKER AUDIO / SOUND STICKER (.saudio) — NATIVE via upstream Baileys v7.2.4
+		// Cara pakai:
+		//  1. Kirim video bersuara dengan caption .saudio (audio asli video dipakai)
+		//  2. Reply video bersuara dengan .saudio
+		//  3. Kirim gambar dengan caption .saudio sambil membalas voice note/audio
+		//     (gambar jadi stiker, audio jadi suaranya — maks. 30 detik)
+		//  4. .saudio custom — kirim gambar/video dulu, lalu kirim audio/voice note
+		//     terpisah; bot menunggu di sesi memori (2 menit) lalu menggabungkannya.
+		//     Suara yang dipasang SELALU audio custom kiriman user — bukan audio
+		//     yang ada di dalam video. Jadi video bisu pun bisa jadi stiker
+		//     bersuara kalau user mengirimkan audionya.
+		//     .saudio cancel membatalkan sesi custom yang masih berjalan.
+		// Batas mengikuti sound sticker upstream Baileys v7.2.4: sound harus
+		// Ogg Opus atau MP4/M4A, maks. 1 MB dan 30 detik. Audio dikonversi ke
+		// Ogg Opus (mono, 48 kHz, 64 kbps) lewat FFmpeg di extractAudioOpus,
+		// lalu dikirim sebagai satu pesan { sticker, sound } — tanpa quote,
+		// karena sound sticker asli tidak pernah berupa balasan. Kalau native
+		// gagal, sendSoundSticker fallback ke stiker + klip audio dua pesan.
+		// Catatan: WhatsApp masih me-rollout fitur ini bertahap, jadi di HP
+		// yang belum kebagian rollout, suaranya bisa belum bisa diputar.
+		// =========================================================================
+		case "saudio":
+		case "stickeraudio":
+		case "audiosticker":
+		case "stikeraudio": {
+			const packname = config.sticker.packName;
+			const author = config.sticker.packAuthor;
+			const maxStaticAudio = config.sticker.maxAudioDurationSeconds || 30;
+			const maxVideoAudio = config.sticker.maxVideoAudioSeconds || 9;
+			const subcommand = (text || "").trim().toLowerCase();
+			const sessionKey = `${from}|${limitUserId || sender}`;
+
+			// --- .saudio cancel: batalkan sesi custom yang masih berjalan ---
+			if (subcommand === "cancel" || subcommand === "batal") {
+				if (clearSaudioSession(sessionKey)) {
+					return await reply(`✅ Sesi *.saudio custom* dibatalkan. Kirim *${prefix}saudio custom* lagi kalau mau mulai dari awal.`);
+				}
+				return await reply(`⚠️ Tidak ada sesi *.saudio custom* yang sedang berjalan.`);
+			}
+
+			// --- .saudio custom: mulai sesi dua langkah (gambar/video dulu, lalu audio) ---
+			if (subcommand === "custom") {
+				const isDirectImage = messageType === "imageMessage";
+				const isQuotedImage = quotedType === "imageMessage";
+				const isDirectVideo = messageType === "videoMessage";
+				const isQuotedVideo = quotedType === "videoMessage";
+				const hasVisual = isDirectImage || isQuotedImage || isDirectVideo || isQuotedVideo;
+				startSaudioCustomSession(sessionKey);
+				if (hasVisual) {
+					const visualKind = isDirectImage || isQuotedImage ? "image" : "video";
+					const visualMsg = isDirectImage
+						? msg.imageMessage
+						: isQuotedImage
+							? quotedMsg.imageMessage
+							: isDirectVideo
+								? msg.videoMessage
+								: quotedMsg.videoMessage;
+					if (visualKind === "video" && (visualMsg?.seconds || 0) > config.sticker.maxVideoDurationSeconds) {
+						clearSaudioSession(sessionKey);
+						return await reply(
+							`⚠️ Durasi video terlalu panjang! Maksimal adalah *${config.sticker.maxVideoDurationSeconds} detik*.`
+						);
+					}
+					try {
+						const rawVisual = await downloadMediaBuffer(visualMsg, visualKind);
+						setSaudioSessionVisual(sessionKey, rawVisual, visualKind);
+						await react("✅");
+						return await reply(
+							`${visualKind === "video" ? "🎬 *Video diterima!*" : "🖼️ *Gambar diterima!*"}\n\nSekarang kirim *audio / voice note* (maks. ${maxStaticAudio} detik) — tanpa caption/command, langsung kirim saja.\n\nBot akan memasang audio custom itu ke stikernya (bukan audio yang ada di video).\n\nBatalkan dengan *${prefix}saudio cancel*. Sesi ini hangus dalam ${timeoutSeconds()} detik kalau audionya tidak dikirim.`
+						);
+					} catch (err) {
+						clearSaudioSession(sessionKey);
+						await react("❌");
+						return await reply(`❌ Gagal mengunduh ${visualKind === "video" ? "video" : "gambar"}: ${err.message}`);
+					}
+				}
+				await react("✅");
+				return await reply(
+					`🔊 *STIKER AUDIO CUSTOM*\n\nKirim *gambar atau video* dulu (tanpa caption/command), lalu kirim *audio / voice note* (maks. ${maxStaticAudio} detik).\n\nBot akan memasang audio custom itu ke stikernya — bukan audio yang ada di video.\n\nBatalkan dengan *${prefix}saudio cancel*. Sesi ini hangus dalam ${timeoutSeconds()} detik.`
+				);
+			}
+
+			if (subcommand) {
+				return await reply(
+					`⚠️ *Format Tidak Sesuai!*\n\nCara pakai *${prefix}saudio*:\n` +
+						`1. Kirim *video bersuara* dengan caption *${prefix}saudio*\n` +
+						`2. Atau balas (reply) video bersuara dengan *${prefix}saudio*\n` +
+						`3. Atau kirim *gambar* dengan caption *${prefix}saudio* sambil membalas voice note/audio\n` +
+						`4. Atau *${prefix}saudio custom* — kirim gambar/video dulu, lalu kirim audio terpisah\n\n` +
+						`Batalkan sesi custom dengan *${prefix}saudio cancel*.`
+				);
+			}
+
+			const isDirectImage = messageType === "imageMessage";
+			const isDirectVideo = messageType === "videoMessage";
+			const isQuotedImage = quotedType === "imageMessage";
+			const isQuotedVideo = quotedType === "videoMessage";
+			const isDirectAudio = messageType === "audioMessage";
+			const isQuotedAudio = quotedType === "audioMessage";
+			const isDirectAudioDoc =
+				messageType === "documentMessage" && String(msg.documentMessage?.mimetype || "").startsWith("audio/");
+			const isQuotedAudioDoc =
+				quotedType === "documentMessage" && String(quotedMsg?.documentMessage?.mimetype || "").startsWith("audio/");
+
+			const hasVisual = isDirectImage || isDirectVideo || isQuotedImage || isQuotedVideo;
+			if (!hasVisual) {
+				return await reply(
+					`⚠️ *Format Tidak Sesuai!*\n\nCara pakai *${prefix}saudio*:\n` +
+						`1. Kirim *video bersuara* dengan caption *${prefix}saudio*\n` +
+						`2. Atau balas (reply) video bersuara dengan *${prefix}saudio*\n` +
+						`3. Atau kirim *gambar* dengan caption *${prefix}saudio* sambil membalas voice note/audio\n` +
+						`4. Atau *${prefix}saudio custom* — kirim gambar/video dulu, lalu kirim audio terpisah\n\n` +
+						`Batas audio: *${maxVideoAudio} detik* untuk video, *${maxStaticAudio} detik* untuk gambar + audio (maks. 1 MB).`
+				);
+			}
+
+			// Sumber visual: utamakan media langsung, lalu yang di-reply
+			const visualKind = isDirectImage || isQuotedImage ? "image" : "video";
+			const visualMsg = isDirectImage
+				? msg.imageMessage
+				: isQuotedImage
+					? quotedMsg.imageMessage
+					: isDirectVideo
+						? msg.videoMessage
+						: quotedMsg.videoMessage;
+			const visualSeconds = visualMsg?.seconds || 0;
+
+			if (visualKind === "video" && visualSeconds > config.sticker.maxVideoDurationSeconds) {
+				return await reply(
+					`⚠️ Durasi video terlalu panjang! Maksimal adalah *${config.sticker.maxVideoDurationSeconds} detik*.`
+				);
+			}
+
+			// Sumber audio: dari video yang sama, dari audio/voice note, atau dari video yang di-reply
+			let audioKind = null; // 'video' | 'audio' | 'quoted-video'
+			let audioMsg = null;
+			let audioSeconds = 0;
+			let audioLimit = maxStaticAudio;
+			if (visualKind === "video") {
+				audioKind = "video";
+				audioMsg = visualMsg;
+				audioSeconds = visualSeconds;
+				audioLimit = maxVideoAudio;
+			} else if (isDirectAudio || isQuotedAudio || isDirectAudioDoc || isQuotedAudioDoc) {
+				audioKind = "audio";
+				audioMsg = isDirectAudio
+					? msg.audioMessage
+					: isQuotedAudio
+						? quotedMsg.audioMessage
+						: isDirectAudioDoc
+							? msg.documentMessage
+							: quotedMsg.documentMessage;
+				audioSeconds = audioMsg?.seconds || 0;
+				audioLimit = maxStaticAudio;
+			} else if (isQuotedVideo) {
+				audioKind = "quoted-video";
+				audioMsg = quotedMsg.videoMessage;
+				audioSeconds = audioMsg?.seconds || 0;
+				audioLimit = maxStaticAudio;
+			}
+
+			if (!audioKind) {
+				return await reply(
+					`⚠️ *Tidak ada audio!*\n\nUntuk gambar, bot butuh sumber suara:\n` +
+						`• Kirim gambar dengan caption *${prefix}saudio* sambil membalas voice note/audio, atau\n` +
+						`• Pakai video yang sudah bersuara (caption/reply *${prefix}saudio*), atau\n` +
+						`• Pakai *${prefix}saudio custom* — kirim gambar/video dulu, lalu kirim audio terpisah (suara yang dipasang adalah audio custom kamu, bukan audio di video).`
+				);
+			}
+
+			const extFromMime = (mime = "") => {
+				const m = String(mime).split(";")[0].trim().toLowerCase();
+				if (m === "audio/mpeg") return "mp3";
+				if (m === "audio/ogg" || m === "audio/opus") return "ogg";
+				if (m === "audio/mp4" || m === "audio/m4a" || m === "audio/x-m4a") return "m4a";
+				if (m === "audio/wav" || m === "audio/x-wav") return "wav";
+				if (m === "video/quicktime") return "mov";
+				if (m === "video/webm") return "webm";
+				return "mp4";
+			};
+
+			await react("⏳");
+
+			try {
+				// Unduh visual sekali; kalau sumber audio = video yang sama, buffer dipakai ulang
+				const rawVisualBuffer = await downloadMediaBuffer(visualMsg, visualKind);
+				const webpBuffer =
+					visualKind === "image"
+						? await imageToWebp(rawVisualBuffer)
+						: await videoToWebp(rawVisualBuffer, config.sticker.maxVideoDurationSeconds);
+				const stickerBuffer = await addExif(webpBuffer, packname, author);
+
+				let audioBuffer;
+				try {
+					if (audioKind === "video") {
+						audioBuffer = await extractAudioOpus(rawVisualBuffer, audioLimit, extFromMime(visualMsg?.mimetype));
+					} else if (audioKind === "quoted-video") {
+						const rawAudioVideo = await downloadMediaBuffer(audioMsg, "video");
+						audioBuffer = await extractAudioOpus(rawAudioVideo, audioLimit, extFromMime(audioMsg?.mimetype));
+					} else {
+						const rawAudio = await downloadMediaBuffer(audioMsg, "audio");
+						audioBuffer = await extractAudioOpus(rawAudio, audioLimit, extFromMime(audioMsg?.mimetype));
+					}
+				} catch (audioErr) {
+					await react("❌");
+					return await reply(
+						`❌ Gagal mengambil audio: ${audioErr.message}\n\n` +
+							`Pastikan video/audio yang dipakai benar-benar punya trek suara (bukan video bisu).`
+					);
+				}
+
+				const sent = await sendSoundSticker(sock, from, m, {
+					stickerBuffer,
+					audioBuffer,
+					audioSeconds: Math.min(audioSeconds || audioLimit, audioLimit),
+					isAnimated: visualKind === "video",
+				});
+				await react("✅");
+				// Sengaja tanpa balasan teks "stiker audio terkirim": yang
+				// dikirim ke chat cukup stikernya saja. Mode native/fallback
+				// hanya dicatat di log panel.
+				console.log(`[saudio] terkirim (${sent.mode}) — ${visualKind}, audio ${sent.audioSeconds ?? "?"} detik`);
+			} catch (err) {
+				console.error("Error saat membuat stiker audio:", err);
+				await react("❌");
+				await reply(`❌ Gagal membuat stiker audio: ${err.message}`);
 			}
 			break;
 		}

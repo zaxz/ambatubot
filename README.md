@@ -11,6 +11,7 @@ Bot WhatsApp modern dan handal yang dibangun menggunakan library [@whiskeysocket
 * **Video/GIF ke Stiker Bergerak (Animated Sticker)**: Mengubah video pendek atau GIF (maksimal 9 detik) menjadi stiker animasi WhatsApp.
 * **Custom EXIF Metadata**: Mendukung kustomisasi *Pack Name* (nama paket) dan *Author* (nama pembuat) saat stiker diklik di WhatsApp.
 * **Stiker ke Gambar (`.toimg`)**: Mengubah stiker kembali menjadi file foto/gambar PNG.
+* **Stiker Audio (`.saudio`)**: Membuat sound sticker native via upstream Baileys v7.2.4 (field `sound`, tanpa fork/patch). Kirim video bersuara dengan caption `.saudio`, atau gambar dengan caption `.saudio` sambil membalas voice note/audio. `.saudio custom` memulai alur dua langkah: kirim gambar/video dulu, lalu kirim audio/voice note terpisah — bot memasang audio custom itu ke stikernya (bukan audio yang ada di video, jadi video bisu pun bisa bersuara; audio Ogg Opus, maks. 30 detik / 1 MB; video maks. 9 detik). Batalkan sesi custom dengan `.saudio cancel`.
 * **iPhone Quoted Chat (`.iqc`)**: Membuat gambar quote chat ala WhatsApp iOS (status bar iPhone, header WA blur, reaksi emoji Apple, dan menu konteks outline).
 
 ### 2. ⚡ Otomatisasi Pesan & Auto-Responder
@@ -100,6 +101,8 @@ npm start
 | `.brat <teks>` | Membuat stiker teks brat putih: huruf besar rata kanan-kiri, emoji berwarna, efek blur | Kirim `.brat sok iye loe jadi orang 🙏` |
 | `.bratvid <teks>` | Membuat stiker teks brat bergerak kata demi kata (animated WebP) | Kirim `.bratvid sok iye loe jadi orang 🙏` atau reply pesan |
 | `.toimg` | Mengubah stiker menjadi file gambar (PNG) | Reply sebuah stiker dengan `.toimg` |
+| `.saudio` | Membuat stiker bersuara (sound sticker native, Baileys v7.2.4) | Kirim video bersuara dengan caption `.saudio`, atau gambar dengan caption `.saudio` sambil reply voice note/audio |
+| `.saudio custom` | Stiker bersuara custom: kirim gambar/video dulu, lalu audio custom terpisah | Kirim `.saudio custom`, lalu kirim gambar/video, lalu kirim audio/voice note (sesi 2 menit, batalkan dengan `.saudio cancel`) |
 | `.iqc <teks>` | Membuat gambar iPhone Quoted Chat (IQC) aesthetic | Kirim `.iqc halo...` / `.iqc aku \| teks` atau reply chat dengan `.iqc` |
 | `.jadwal <kelas> [hari]` | Cek jadwal kuliah IWIMA (hari ini, besok, lusa, semua) | Kirim `.jadwal 3p51 hari ini` atau `.jadwal 3p51 besok` |
 | `.pj <kelas> <matkul>` | Cek Penanggung Jawab (PJ) matkul & kontak WA dosen | Kirim `.pj 3p51 statistik` atau `.pj 3p51 semua` |
